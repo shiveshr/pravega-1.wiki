@@ -35,9 +35,9 @@ This is used by cluster management. The information stored using the hostStore i
 So it is non goal to move cluster management of segment store out of zookeeper. 
 
 2. Task Store
-Task store interface is used to store a durable task "lock" 
-Task Framework:
-TaskFramework is build to use a `Task store` to store metadata related to ongoing tasks. A task represents a background workflow that is performed mutually exclusively against a given resource by one of the controller instances. 
+Task store interface is used to store a durable task "lock". 
+####Task Framework:
+TaskFramework is built to use a `Task store` to store metadata related to ongoing tasks. A task represents a background workflow that is performed mutually exclusively against a given resource by one of the controller instances. 
 Task Store stores the information about all ongoing background tasks along with information about current `owner` of the task.  
 We have only one type of `task` on task framework, for "stream creation". 
 
