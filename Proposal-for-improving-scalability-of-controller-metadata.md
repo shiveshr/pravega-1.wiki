@@ -33,7 +33,7 @@ To get all metadata corresponding to a segment:
 Maintain additional time based index for entire history.  
 
 ```
-index => key: "historyIndex", value: <time -> epochNumber> // if we remove the notion of time, we can get rid of this index! 
+index => key: "historyIndex", value: BTree with key time and value epochNumber> 
 
 individual records => Key: epoch, value: HistoryRecord
 
@@ -55,9 +55,9 @@ This is a relatively simple engineering problem and we just need to split the in
 There are few options here:
 <p>i. We can store index in B+ tree and as index grows, it can keep getting split into child nodes. 
 <p>ii. We can have a partial index. Say if we index every 1000th epoch record then we would have reduced the index size by 1000! So 500mb becomes 500 kb. But we lose the granularity.
-<p>iii. We maintain two level indexes (a simplified form of B+ tree). One index of index with every 1000th epoch indexed. And then divide the entire index into chunks of 1000 epochs. In two store calls we will have found the epoch of interest based on time. 
+<p>iii. remove index entirely. We cant unless we are ready to have very costly "getScaleMetadata" query. 
 <p>
-My suggestion is we go with `iii` as it is simple to implement and gives us good results. 
+My suggestion is we go with `i` as it is simple to implement and gives us good results. 
 
 --------------------------------------------
 #### 3. Sealed segments record:
