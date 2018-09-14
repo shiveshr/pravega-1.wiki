@@ -15,8 +15,8 @@ we can improve the scalability of metadata without compromising on query process
 ----------------------------------------------------
 
 #### 1. Segment Metadata: Information about the ranges for each segment 
-Before: segment table with each row representing a segment.
-After: Remove table and segment records. 
+* Before: segment table with each row representing a segment.
+* After: Remove table and segment records. 
 
 To get all metadata corresponding to a segment:
 i. segmentId captures the segment's creation epoch. Fetch epoch record and get all information about the Segment from the epoch record. 
@@ -26,8 +26,8 @@ i. segmentId captures the segment's creation epoch. Fetch epoch record and get a
 ----------------------------------------------------
 
 #### 2. Epoch Record: Information about active segments that make an epoch 
-Before: history table 
-After: Store individual epoch records against the epoch key. Include segment range information in the epoch. 
+* Before: history table 
+* After: Store individual epoch records against the epoch key. Include segment range information in the epoch. 
 
 Maintain additional time based index for entire history.  
 
@@ -62,8 +62,8 @@ My suggestion is we go with `iii` as it is simple to implement and gives us good
 #### 3. Sealed segments record:
 Since we are losing epoch's timeseries (history table), to compute successors we need to store an additional information about each segment's sealing epoch. We can store it here with sealing size. 
 
-Before: Single record which is a serialized "java map" of sealed segment id -> last offset. This is not scalable. 
-After:  We can't store this record as java map just as before because it can grow very large and face scalabiity problems (31M records if one segment is sealed every second for a year).  
+* Before: Single record which is a serialized "java map" of sealed segment id -> last offset. This is not scalable. 
+* After:  We can't store this record as java map just as before because it can grow very large and face scalabiity problems (31M records if one segment is sealed every second for a year).  
 So we will need to do something better than that. We have two options:
 Option 1. store each value as individual record
 ```key: sealed segment id, value: eosOffset + seal epoch```
@@ -85,8 +85,8 @@ Suggestion is to go with option 2.
 
 #### 5. Retention Record: time series of stream cuts captured for retention. 
 
-Before: map of time -> StreamCutRecord 
-After: break it into `index + individual records`
+* Before: map of time -> StreamCutRecord 
+* After: break it into `index + individual records`
 ```
 index => key: "retentionIndex", value: <time -> sizeAtTime> 
 individual records => key: time, value: StreamcutRecord   
