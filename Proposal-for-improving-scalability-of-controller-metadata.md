@@ -1,30 +1,31 @@
-Controller metadata scalability:
+### Motivation:
+Currently the way we store stream's time series are in monolithic blobs. There are three chiefly three time series that are stored namely segments record, history and sealed segments record. 
 If a stream has large number of average active segments and scales very aggressively then its time series metadata values (segment table, history table and sealedSegmentsRecord) can grow to become unwieldy. 
 As an example, if a scale is performed every second then in only one year, we will have at least over 31M segments and 31M epochs. If average number of segments are large, then history time series for 31M records with list of active segments will be proportionally high. 
 
 So we need to reevaluate our schema to make it scale well for any stream comprising of arbitrarily large volumes of metadata. 
 
-The reason our metadata does not scale currently is because we store time series and perform computations by fetching the entire time series. 
-There are obvious gains to be made if we stored individual epochs instead of time series in terms of scalability. But the downside could be increased number of store calls. 
+As stated at the start, the reason our metadata does not scale currently is because we store time series as a monolithic blob and perform computations by fetching the entire time series. 
+There are obvious gains to be made if we stored individual records instead of time series in terms of scalability. But, if we simply put all records individually, we lose the locality benefits and the downside could be increased number of store calls. 
 
 I will describe a scheme where, by restructuring the metadata columns across timeseries tables and storing individual rows of timeseries tables and changing the way we query against them,
 we can improve the scalability of metadata without compromising on query processing times and number of store calls. 
 
-Following sections will take each metadata record and describe new changes to them:
+### Following sections will take each metadata record and describe new changes to them:
 ----------------------------------------------------
 
-1. Segment Metadata: Information about the ranges for each segment 
+#### 1. Segment Metadata: Information about the ranges for each segment 
 Before: segment table with each row representing a segment.
 After: Remove table and segment records. 
 
 To get all metadata corresponding to a segment:
-1. segmentId captures the segment's creation epoch. Fetch epoch record and get all information about the Segment from the epoch record. 
+i. segmentId captures the segment's creation epoch. Fetch epoch record and get all information about the Segment from the epoch record. 
 -segment creation time = epoch creation time
 -segment range = stored in epoch record 
  
 ----------------------------------------------------
 
-2. Epoch Record: Information about active segments that make an epoch 
+#### 2. Epoch Record: Information about active segments that make an epoch 
 Before: history table 
 After: Store individual epoch records against the epoch key. Include segment range information in the epoch. 
 
@@ -58,7 +59,7 @@ iii. We maintain two level indexes (a simplified form of B+ tree). One index of 
 My suggestion is we go with `iii` as it is simple to implement and gives us good results. 
 
 --------------------------------------------
-3. Sealed segments record:
+#### 3. Sealed segments record:
 Since we are losing epoch's timeseries (history table), to compute successors we need to store an additional information about each segment's sealing epoch. We can store it here with sealing size. 
 
 Before: Single record which is a serialized "java map" of sealed segment id -> last offset. This is not scalable. 
@@ -77,12 +78,12 @@ Suggestion is to go with option 2.
 
 --------------------------------------------------
 
-3. Truncation Record: Information about current truncation point of the stream. 
+#### 4. Truncation Record: Information about current truncation point of the stream. 
 // No changes. 
 
 --------------------------------------------------
 
-4. Retention Record: time series of stream cuts captured for retention. 
+#### 5. Retention Record: time series of stream cuts captured for retention. 
 
 Before: map of time -> StreamCutRecord 
 After: break it into `index + individual records`
@@ -102,52 +103,52 @@ Note: retention period is governed by us and we do not go below 30 minutes so th
  
 ----------------------------------------------------
 
-All other metadata records are either fixed sizes or individual values and will not become scalabiity bottlenecks. 
+#### All other metadata records are either fixed sizes or individual values and will not become scalabiity bottlenecks. 
 
 ----------------------------------------------------
 
-Next we will examine `all` operations and evaluate the impact of the above metadata schema changes on the processing costs. 
+#### Next we will examine `all` operations and evaluate the impact of the above metadata schema changes on the processing costs. 
 
 1. getCurrentSegments: 
-O(1) read the `stream tail`
+O(1) 
+   * read the `stream tail`
 
-2. getSegmentsAtTime:
-O(3) 
-i. read the `stream head`
-ii. read index of index and then the index to find the epoch corresponding to time. 
-iii. compute segments by overlaying `stream head`
+2. getSegmentsAtTime: O(3) 
+   * i. read the `stream head`
+   * ii. read index of index and then the index to find the epoch corresponding to time. 
+   * iii. compute segments by overlaying `stream head`
 
 3. getSuccessorsWithPredecessors:
 O(3) 
-i. find segment's sealed epoch (from SealedSegmentsRecord). 
-ii. then read segmentIds in the sealed epoch. 
-iii. read previous epoch and compute successorsWithPredecessors  
+   * i. find segment's sealed epoch (from SealedSegmentsRecord). 
+   * ii. then read segmentIds in the sealed epoch. 
+   * iii. read previous epoch and compute successorsWithPredecessors  
 
 4. scale stream:
 O(number of segments to be sealed) // typically small for auto scale. Can be as many as `number of segments in an epoch` for manual scale. 
-i. read tail of stream. 
-ii. Compute epoch transition record.  
-iii. create new epoch record. 
-iV. seal old segments // O(number of segments to be sealed) calls to store to update sealed segment sizes and sealing epoch 
-v. update `tail of stream`  
+   * i. read tail of stream. 
+   * ii. Compute epoch transition record.  
+   * iii. create new epoch record. 
+   * iV. seal old segments // O(number of segments to be sealed) calls to store to update sealed segment sizes and sealing epoch 
+   * v. update `tail of stream`  
 
 5. rolling txn:
 O(number of segments in txn epoch + number of segments in current epoch) // this can be large if we have large number of segments in an epoch (say 50k). 
-i. read txn epoch 
-ii. read current epoch
-iii. create txn epoch duplicate
-iv. create current epoch duplicate 
-v. commit txns // O(number of segments in txn epoch) calls to store to update sealed segment size for duplicate txn epoch segments. 
-vi. seal current epoch // O(number of segments to be sealed) calls to store to update sealed segment size 
-vii. update `currentSegments` 
+   * i. read txn epoch 
+   * ii. read current epoch
+   * iii. create txn epoch duplicate
+   * iv. create current epoch duplicate 
+   * v. commit txns // O(number of segments in txn epoch) calls to store to update sealed segment size for duplicate txn epoch segments. 
+   * vi. seal current epoch // O(number of segments to be sealed) calls to store to update sealed segment size 
+   * vii. update `currentSegments` 
 Note: if the underlying store supports batched updates, we can optimize on number of calls to store by doing a batched update. 
 
 6. truncation: 
-i fetch existing `truncationRecord`
-ii. verify newTruncationStreamCut > `truncationRecord.streamCut` // see `streamCutComparison`. 
-iii. update truncationRecord. 
-iv. identify segments to delete and segments to truncate 
-v. update truncationRecord
+   * i fetch existing `truncationRecord`
+   * ii. verify newTruncationStreamCut > `truncationRecord.streamCut` // see `streamCutComparison`. 
+   * iii. update truncationRecord. 
+   * iv. identify segments to delete and segments to truncate 
+   * v. update truncationRecord
 
 ```
 computeEpochCutMapWithRanges => 
@@ -157,37 +158,38 @@ toFind = streamCut.segments
 while(!toFind.isEmpty) {
   epoch.getRecord.contains(toFind).foreach(x -> toFind.remove(x); epochCutMap.put(segmentRecord(x), epoch));
   epoch--;
-}```
+}
+```
 
-streamCutComparison: 
+`streamCutComparison`: 
 O(number of epochs that stream cut spans) // for computing epoch cut maps.
-i. computeEpochCutMapWithRanges
-ii. compare(SC1, SC2) => SC1.foreach(s1 -> SC2.noneMatch(s2 -> s1.overlaps(s2) && s1.id > s2.id))
+   * i. computeEpochCutMapWithRanges
+   * ii. compare(SC1, SC2) => SC1.foreach(s1 -> SC2.noneMatch(s2 -> s1.overlaps(s2) && s1.id > s2.id))
 
-computeSegmentsToDelete: 
+`computeSegmentsToDelete`: 
 O(`current.epochCutMap.highEpoch - previous.epochCutMap.lowEpoch` / shard-size-for-sealed-segment-map) calls to store. Should be fairly small.  
-i. delete getSegmentsBetweenStreamCuts (`stream head`, currentStreamCut). 
+   * i. delete getSegmentsBetweenStreamCuts (`stream head`, currentStreamCut). 
 
 7. getSegmentsBetweenStreamCuts
 O(number of epochs between two stream cuts / shard-size-for-sealed-segment-map) 
-i. compute epoch cut map for both stream cuts. 
-ii. loop between epochs SC1.epochCutMap.lowEpoch till SC2.epochCutMap.highEpoch and keep including segments in the result set by fetching them from sealedSegmentsRecord shards. 
+   * i. compute epoch cut map for both stream cuts. 
+   * ii. loop between epochs SC1.epochCutMap.lowEpoch till SC2.epochCutMap.highEpoch and keep including segments in the result set by fetching them from sealedSegmentsRecord shards. 
 
 8. retention: 
 O(number of epochs between previous and new stream cut) + O(number of segments to delete) calls to store 
-i. getRetentionIndex 
-ii. compute new truncation record 
-- getCurrentSegments and generate streamCut // O(1) call to store
+   * i. getRetentionIndex 
+   * ii. compute new truncation record 
+   - getCurrentSegments and generate streamCut // O(1) call to store
 	// O(1) store call to generate epoch cut map for the given stream cut.
-- computeSizeTillStreamCut
-iii. find truncation streamcut record from retention index that satisfies retention condition. Compute new truncation record and submit. 
+   - computeSizeTillStreamCut
+   * iii. find truncation streamcut record from retention index that satisfies retention condition. Compute new truncation record and submit. 
 
-computeSizeTillStreamCut -> 
+`computeSizeTillStreamCut` -> 
 O(number of epochs between two stream cuts / shard-size-for-sealed-segment-map) 
-i. see if there exists a previous streamcut till which we know the size (previous stream cut in retention set). 
-ii. Find segments between two stream cuts. 
-iii. find sizes of all such segments and compute size of segments between streamcuts. 
-iv. compute new stream cut size as increment over previous stream cut size.  
+   * i. see if there exists a previous streamcut till which we know the size (previous stream cut in retention set). 
+   * ii. Find segments between two stream cuts. 
+   * iii. find sizes of all such segments and compute size of segments between streamcuts. 
+   * iv. compute new stream cut size as increment over previous stream cut size.  
 
 Note: Typically `number of epochs between two stream cuts / shard-size-for-sealed-segment-map` should be fairly small number if shard-size-for-sealed-segment-map is large enough. For example, if two stream cuts are far apart (say a year) and we have 31M epochs between them, if the shard size is 1000, we would have reduced the number of calls to store to 31k. 
 
