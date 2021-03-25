@@ -7,13 +7,12 @@ Following are some of the broad areas of inefficiencies in our transaction desig
 The reason we commit one transaction at a time is twofold - we do not want transaction data across different segments to get interleaved. Second, we want to maintain an order on transcation commits. 
 
 **Proposed solution**: 
-Here could be to batch multiple merge segment requests into a single network call and send it over to segment store where it processes them in the order in which we send it. But this doesnt change the serial nature of merges, its just that we reduce the number of back and forth calls between controller and segment store and reduce the network traffic and latencies.  
+Currently controller sends one merge segment at a time. Instead we could batch multiple merge segment requests into a single network call and send it over to segment store where it processes them in the order in which we send it. But this doesnt change the serial nature of merges, its just that we reduce the number of back and forth calls between controller and segment store and reduce the network traffic and latencies. So segment store needs to do more. 
+Since a merge segment is a soft merge where we add a reference to txn segment in the stream segment. To improve merge performance a "batch" of txn segments, all the references could be added in one single write into stream segment. This will allow controller to actually send multiple txn segments, in specific order to be merged into a stream segment whereby making data from multiple txns available for consumption in a single go. This is perhaps going to be the most significant improvement to our transactions design and removes the throughput bottleneck. 
 
-Controller: send batches of ordered list of txn segments to be merged to a segment. (trivial change)
+Controller currently has the ability to batch multiple transactions in a single workflow, it would just send that batch to segment store in a single request. And segment store will process it and based on my understanding there are some costs to sealing the segments which will be done serially on segment store but then we will save time on the merge aspect. 
 
-Ask from segment store: With merge txn we simply do a soft merge where we add a reference to txn segment in the stream segment. To improve merge performance a "batch" of txn segment references could be written to stream segment as part of a single segment append. that will allow controller to actually send multiple txn segments, in specific order to be merged into a stream segment whereby discharging multiple txns concurrently. This is perhaps going to be the most significant improvement. 
-
-2. **Potential for underutilized resource provisoning**
+2. **Potential for underutilized resource provisioning**
 **Detail**: Controller provisions all txn segments upfront during createTxn phase while application may only use a small subset of these segments to write data to. 
 **Proposed solution**: Lazily create txn segments when some data needs to be written to.
 
