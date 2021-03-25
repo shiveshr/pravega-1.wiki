@@ -15,6 +15,7 @@ Controller currently has the ability to batch multiple transactions in a single 
 2. **Potential for underutilized resource provisioning**
 
 **Detail**: Controller provisions all txn segments upfront during createTxn phase while application may only use a small subset of these segments to write data to. 
+
 **Proposed solution**: Lazily create txn segments when some data needs to be written to.
 
 Client: Lazily create txn segment if not created already. During commit inform controller about txn segments to merge to. 
