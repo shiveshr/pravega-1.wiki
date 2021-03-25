@@ -13,6 +13,7 @@ Since a merge segment is a soft merge where we add a reference to txn segment in
 Controller currently has the ability to batch multiple transactions in a single workflow, it would just send that batch to segment store in a single request. And segment store will process it and based on my understanding there are some costs to sealing the segments which will be done serially on segment store but then we will save time on the merge aspect. 
 
 2. **Potential for underutilized resource provisioning**
+
 **Detail**: Controller provisions all txn segments upfront during createTxn phase while application may only use a small subset of these segments to write data to. 
 **Proposed solution**: Lazily create txn segments when some data needs to be written to.
 
@@ -22,6 +23,7 @@ Controller: Do not create txn segments during create phase. Merge segments that 
 Tradeoff: Presently controller creates these segments concurrently (at least degree of parallelism depends on number of different segment containers involved). If client creates these segments lazily then it would create a segment on the need basis when first write to such a segment needs to be made. this can increase the write latencies as they may involve creation of txn segments serially. But it avoids creating segments that were never written to and saves on efforts to commit such segments too. 
 
 3. **Excessive metadata requests**
+
 **Detail**: Transaction metadata is mutable, so there is little opportunity to cache it. Hence each of - pingTxn, commitTxn and checkTxnStatus results in metadata calls to segment store. 
 If there are large volumes of open or committing/aborting transactions then user application could be generating requests for each of these resulting in a lot of queries on metadata. This puts a lot of pressure on segment store.  
 
@@ -38,6 +40,7 @@ With this scheme the service can act as a write thru cache for txn metadata and 
 In future we can decide to extend this distributed cache layer to cover all metadata and not just txn metadata. Or at least watermarking metadata, which also has similar characteristics and can enable watermarking to be completely performed from the data in the cache layer.
 
 4. **Transaction timeout management**
+
 **Detail**: Controller tracks a transaction in memory for timeouts. This puts pressure on controller's memory, esp if there are large volumes of transactions. And in present design, there can be wasteful tracking of txn across multiple controller processes if different controllers receive pings at different times. 
 The soluton for `3` will take care of duplicate tracking but we could do better and not do any tracking at all. 
 
@@ -46,6 +49,7 @@ The soluton for `3` will take care of duplicate tracking but we could do better 
 Tradeoff: The costs of keeping txn resources around for longer is offset by reduced memory pressures on controller service. 
 
 5. **Transaction Count metric**
+
 **Detail**: This is a small change required to improve the open transaction count metric computation. The transaction metric count currently scans all keys in a table and then does a count. This is wasteful and costly. 
 **Proposed Solution**: If segment store could expose a key count api and perform this key count more efficiently then we could improve the performance for this metric's computation. 
 
