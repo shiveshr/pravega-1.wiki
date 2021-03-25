@@ -29,7 +29,7 @@ Tradeoff: Presently controller creates these segments concurrently (at least deg
 If there are large volumes of open or committing/aborting transactions then user application could be generating requests for each of these resulting in a lot of queries on metadata. This puts a lot of pressure on segment store.  
 
 **Proposed Solution**: Create a distributed transaction metadata write thru cache layer which is responsible for txn metadata and caches it. The txns could be partitioned across multiple service instances using a consistent hashing scheme where we hash txns into buckets and then have bucket ownership to service instances based on consistent hashing. 
-This service will perform two functions: keep the txn metadata cached. And track txn for timeouts. This will avoid any ping txn requests going to table store. 
+This service will perform two functions: keep the txn metadata cached. And track txn for timeouts. This will avoid any ping txn requests going to table store. Do note that we are still going to make some store calls for each unique transaction. but the number of calls for each unique transaction can be reduced (pings and check txn status and getTxnRecord during commit/abort and all be served from the cache).  
 
 Tradeoff: Whenever a txn metadata is evicted from cache or there is a rebalance, we could lose the timeout related information but that is acceptable. We currently can get into similar situation if the controller tracking the txn crashes and another controller decides to track it. It does so by initiating the tracking of txn for its full lease period. 
 
@@ -45,7 +45,7 @@ In future we can decide to extend this distributed cache layer to cover all meta
 **Detail**: Controller tracks a transaction in memory for timeouts. This puts pressure on controller's memory, esp if there are large volumes of transactions. And in present design, there can be wasteful tracking of txn across multiple controller processes if different controllers receive pings at different times. 
 The soluton for `3` will take care of duplicate tracking but we could do better and not do any tracking at all. 
 
-**Proposed solution**: remove txn timeout tracking and do garbage collection periodically where a periodic job scans the transactions table for a stream and . This means txn resources are only reclaimed at specific times. Reduces memory pressures on controller for tracking txn timeouts. transactions can have larger lease periods and pings can be 
+**Proposed solution**: remove txn timeout tracking and do garbage collection periodically where a periodic job scans the transactions table for a stream and abort those whose leases have elapsed. This means txn resources are only reclaimed at specific times. Reduces memory pressures on controller for tracking txn timeouts. Now we could keep transaction leases at higher values by default and reduce the frequency of pings required. 
 
 Tradeoff: The costs of keeping txn resources around for longer is offset by reduced memory pressures on controller service. 
 
