@@ -23,6 +23,8 @@ Controller: Do not create txn segments during create phase. Merge segments that 
 
 Tradeoff: Presently controller creates these segments concurrently (at least degree of parallelism depends on number of different segment containers involved). If client creates these segments lazily then it would create a segment on the need basis when first write to such a segment needs to be made. this can increase the write latencies as they may involve creation of txn segments serially. But it avoids creating segments that were never written to and saves on efforts to commit such segments too. 
 
+Minimum fix: do not create all connections to all segments during the begin txn phase which is anyway done serially. instead establish connection on the need basis. 
+
 3. **Excessive metadata requests**
 
 **Detail**: Transaction metadata is mutable, so there is little opportunity to cache it. Hence each of - pingTxn, commitTxn and checkTxnStatus results in metadata calls to segment store. 
