@@ -57,6 +57,7 @@ this way any more txn cannot be attempted to be committed once sealing starts.. 
 
 
 3. **Excessive metadata requests**
+
 **Nice to have** may not be relevant if we actually implement `2`. 
 
 **Detail**: Transaction metadata is mutable, so there is little opportunity to cache it. Hence each of - pingTxn, commitTxn and checkTxnStatus results in metadata calls to segment store. 
@@ -75,6 +76,7 @@ With this scheme the service can act as a write thru cache for txn metadata and 
 In future we can decide to extend this distributed cache layer to cover all metadata and not just txn metadata. Or at least watermarking metadata, which also has similar characteristics and can enable watermarking to be completely performed from the data in the cache layer.
 
 4. **Transaction timeout management**
+
 **may not be relevant if we actually implement `2`. **
 
 **Detail**: Controller tracks a transaction in memory for timeouts. This puts pressure on controller's memory, esp if there are large volumes of transactions. And in present design, there can be wasteful tracking of txn across multiple controller processes if different controllers receive pings at different times. 
@@ -85,6 +87,7 @@ The soluton for `3` will take care of duplicate tracking but we could do better 
 Tradeoff: The costs of keeping txn resources around for longer is offset by reduced memory pressures on controller service. 
 
 5. **Transaction Count metric**
+
 **more like a bug**
 
 **Detail**: This is a small change required to improve the open transaction count metric computation. The transaction metric count currently scans all keys in a table and then does a count. This is wasteful and costly. 
