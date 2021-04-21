@@ -58,6 +58,7 @@ this way any more txn cannot be attempted to be committed once sealing starts.. 
 
 3. **Excessive metadata requests**
 **Nice to have** may not be relevant if we actually implement `2`. 
+
 **Detail**: Transaction metadata is mutable, so there is little opportunity to cache it. Hence each of - pingTxn, commitTxn and checkTxnStatus results in metadata calls to segment store. 
 If there are large volumes of open or committing/aborting transactions then user application could be generating requests for each of these resulting in a lot of queries on metadata. This puts a lot of pressure on segment store.  
 
