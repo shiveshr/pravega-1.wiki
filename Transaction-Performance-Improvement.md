@@ -56,21 +56,7 @@ This can be done by actually storing all txn marked for commit into a separate t
 this way any more txn cannot be attempted to be committed once sealing starts.. and all those marked for commit will be committed before seal completes.
 
 
-
-3. **Potential for underutilized resource provisioning**
-
-**Detail**: Controller provisions all txn segments upfront during createTxn phase while application may only use a small subset of these segments to write data to. 
-
-**Proposed solution**: Lazily create txn segments when some data needs to be written to.
-
-Client: Lazily create txn segment if not created already. During commit inform controller about txn segments to merge to. 
-Controller: Do not create txn segments during create phase. Merge segments that client says it wrote to. 
-
-Tradeoff: Presently controller creates these segments concurrently (at least degree of parallelism depends on number of different segment containers involved). If client creates these segments lazily then it would create a segment on the need basis when first write to such a segment needs to be made. this can increase the write latencies as they may involve creation of txn segments serially. But it avoids creating segments that were never written to and saves on efforts to commit such segments too. 
-
-Minimum fix: do not create all connections to all segments during the begin txn phase which is anyway done serially. instead establish connection on the need basis. 
-
-4. **Excessive metadata requests**
+3. **Excessive metadata requests**
 **Nice to have** may not be relevant if we actually implement `2`. 
 **Detail**: Transaction metadata is mutable, so there is little opportunity to cache it. Hence each of - pingTxn, commitTxn and checkTxnStatus results in metadata calls to segment store. 
 If there are large volumes of open or committing/aborting transactions then user application could be generating requests for each of these resulting in a lot of queries on metadata. This puts a lot of pressure on segment store.  
