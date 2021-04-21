@@ -86,6 +86,7 @@ Tradeoff: The costs of keeping txn resources around for longer is offset by redu
 
 5. **Transaction Count metric**
 **more like a bug**
+
 **Detail**: This is a small change required to improve the open transaction count metric computation. The transaction metric count currently scans all keys in a table and then does a count. This is wasteful and costly. 
 **Proposed Solution**: If segment store could expose a key count api and perform this key count more efficiently then we could improve the performance for this metric's computation. 
 
