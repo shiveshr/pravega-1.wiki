@@ -12,53 +12,43 @@ Since a merge segment is a soft merge where we add a reference to txn segment in
 
 Controller currently has the ability to batch multiple transactions in a single workflow, it would just send that batch to segment store in a single request. And segment store will process it and based on my understanding there are some costs to sealing the segments which will be done serially on segment store but then we will save time on the merge aspect. 
 
-2. **Remove createTxn phase** from controller, piggyback on client action to create txn resources 
+2. **Remove createTxn phase** from controller, piggyback on client action to create txn resources.
+
 To improve transaction latency we need to make transactions have as minimal number of steps as possible and quickly move to writing data. 
-Presently controller orchestrates createTransaction phase where it creates txn metadata and segments. This can be entirely removed and the responsibility for creating transcation segments can be passed down to the client.
+Presently controller orchestrates createTransaction phase where it creates txn metadata and segments. This can be entirely removed and the responsibility for creating transaction segments can be passed down to the client.
 Client will still need to know which segments to create and for this they may need to contact controller to know the active segments. 
-This step, even if performed for each transaction, can be very fast as it could read the stream metadata from cache. We can go one better, and make this call from TransactionWriter periodically and cache the received value. Each begin transaction could use this cached value. Since we have rolling txn, its got us covered. 
-Now begin txn will get the epoch. Client will need to generate a unique txnid, which can be a uuid. it also needs to encode the epoch information in the txn id. This can be done by adding 32 bits to the txnid for the epoch. 
+This step, even if performed for each transaction, can be very fast as it could read the stream metadata from cache. 
 
-**Details**
-1. Remove createTxn phase from controller.
-2. Modify SetupAppend to include an optional flag to create segment if it doesnt exist.
-3. add TTL to create segment api and periodically gc segments whose time has expired. Note: TTL is optional and we will only use it on transction segments. 
-4. Remove ping and transaction timeout management from controller. Controller learns about txn only when a commit or abort is issued on it. 
-5. encode epoch into txnid (make txnid 160 bit from 128 bit).
+So if we offload responsibility of creating transaction segments off to client, we need to take care of consistency when multiple writers are working on the same transaction. For this we will need to journal the segments being used in the transaction and whenever commit is invoked, we should disallow new updates to the journal. Journal can be implemented using state synchronizer. Optimistic concurrency works here because typically we will have a single writer. 
 
-Detailed flow:
+The flow can look as follows:
+1. Writer calls beginTxn -> call into controller to get txnId and epoch Segments. Controller records this txn id for Timeout Management. 
+2. Application calls writeEvent, events are batched locally before transmitting. So before transmitting, if the segment wasnt created - journal the fact that this segment is going to be written to. If journal update succeeds, then proceed to create the txn segment and write into it. 
+2.1 multiple journaling requests can be batched together on the writer if multiple segment creation requests are received. 
+2.2 Modify SetupAppend to include an optional flag to create segment if it doesnt exist.
+3. Writer calls commit into controller with the state of the journal. Controller acknowledges this request. 
+4. controller asynchronously merges the txn segments (it only merges segments that were used in the transaction). This is optimized using proposal 1. 
 
-1. Client calls controller -> getActiveEpoch => epoch number+segments // fast, typically served from cache. And client can cache this value for few seconds and refresh it periodically. so its not called for each transaction. 
-2. Client Chooses random txn id and lazily creates txn segments and writes to them. Creation of txn segment is merged with SetupAppend call. So one call creates a new segment and returns AppendSetup. 
-3. Client now writes to this segment. After completing all writes into txn, client asks controller to commitTxn(txnId+epoch).
-4. Controller acknowledges and asynchronously performs the merge of txn segments across stream segments with optimization for batching multiple txns in a single workflow for higher throughput (proposal 1).
 
 Advantages over current design:
-
-- Very lightweight createTxn phase.
-- From applications perspective most time is spent in writes. 
-- Controller to only perform asynchronous merges. It isnt involved in txn lifecycle until it is ready to be committed.
-- No overheads of txn metadata management and tracking of txn for timeouts. no pings. check txn status only for txns for which commits have been requested.
+- Very lightweight createTxn phase. No pre creation of segments. 
+- From applications perspective most time is spent in writes. Journal updates are batched and performed in background so user can keep pushing the writes which are buffered in memory on writer and flushed only after journal update and segment creation. 
 
 tradeoffs:
+- In worst case, we may end up making N journal updates if there are N segments in the transaction. Typically we should be able to batch and improve the writes to the journal.
+- In worst case we do serial segment creation. 
 
-- potential resource leaks as controller no longer tracks txns. If client fails after creating some txn segment, these segments need to be GC'd eventually.
-Segment store may need to include some gc mechanism for segments. createSegment can include TTL unless merged.
-How to handle consistency - say controller has ack'd commit, but txn segment hasnt been merged yet. this should not be gc'd.
-Segment store doesnt automatically gc segments. Instead, it notifies controller about segments that can be gc'd as they have outlived their TTL. (this can be done in same way that segment stores send scale signals to controller).
-controller can explicitly verify if these segments are GC'able and issue deletes for them.
+3. **Transaction timeout management**
 
-- client to segment store latency may be higher than controller to segment store latency (cluster internal call). so create segment latency on client can be higher. But we piggyback on setup append and pipeline create and setup append requests. So this may be ok. But we need to understand its feasibility.
+**Detail**: Controller tracks a transaction in memory for timeouts. This puts pressure on controller's memory, esp if there are large volumes of transactions. And in present design, there can be wasteful tracking of txn across multiple controller processes if different controllers receive pings at different times. 
 
-- Seal Stream: Seal stream workflow currently waits for all open transactions to complete. It attempts to opportunistically abort them and wait for those that have been marked to be committed.
-with new approach we will not know about txns which have not been marked for commit. so if a stream is sealed, and user had not issued a commit, such transactions will fail in their attempt to commit. which is fine and same as someone attempting to write into a stream and failing. But we need to handle the race between a stream getting sealed asynchronously and us attempting to commit transactions. 
-This can be done by actually storing all txn marked for commit into a separate table segment. And seal stream workflow should fenceout or delete this table segment for newer writes the moment sealing starts.
-this way any more txn cannot be attempted to be committed once sealing starts.. and all those marked for commit will be committed before seal completes.
+**Proposed solution**: remove txn timeout tracking and do garbage collection periodically where a periodic job scans the transactions table for a stream and abort those whose leases have elapsed. This means txn resources are only reclaimed at specific times. Reduces memory pressures on controller for tracking txn timeouts. Now we could keep transaction leases at higher values by default and reduce the frequency of pings required. 
 
+Tradeoff: The costs of keeping txn resources around for longer is offset by reduced memory pressures on controller service. 
 
-3. **Excessive metadata requests**
+4. **Excessive metadata requests** (nice to have. Future looking.)
 
-**Nice to have** may not be relevant if we actually implement `2`. 
+**Nice to have**. 
 
 **Detail**: Transaction metadata is mutable, so there is little opportunity to cache it. Hence each of - pingTxn, commitTxn and checkTxnStatus results in metadata calls to segment store. 
 If there are large volumes of open or committing/aborting transactions then user application could be generating requests for each of these resulting in a lot of queries on metadata. This puts a lot of pressure on segment store.  
@@ -74,23 +64,4 @@ In case of session lost/network partition, an older instance could continue to a
 With this scheme the service can act as a write thru cache for txn metadata and significantly reduce the segment store memory pressures. 
 
 In future we can decide to extend this distributed cache layer to cover all metadata and not just txn metadata. Or at least watermarking metadata, which also has similar characteristics and can enable watermarking to be completely performed from the data in the cache layer.
-
-4. **Transaction timeout management**
-
-**may not be relevant if we actually implement `2`. **
-
-**Detail**: Controller tracks a transaction in memory for timeouts. This puts pressure on controller's memory, esp if there are large volumes of transactions. And in present design, there can be wasteful tracking of txn across multiple controller processes if different controllers receive pings at different times. 
-The soluton for `3` will take care of duplicate tracking but we could do better and not do any tracking at all. 
-
-**Proposed solution**: remove txn timeout tracking and do garbage collection periodically where a periodic job scans the transactions table for a stream and abort those whose leases have elapsed. This means txn resources are only reclaimed at specific times. Reduces memory pressures on controller for tracking txn timeouts. Now we could keep transaction leases at higher values by default and reduce the frequency of pings required. 
-
-Tradeoff: The costs of keeping txn resources around for longer is offset by reduced memory pressures on controller service. 
-
-5. **Transaction Count metric**
-
-**more like a bug**
-
-**Detail**: This is a small change required to improve the open transaction count metric computation. The transaction metric count currently scans all keys in a table and then does a count. This is wasteful and costly. 
-**Proposed Solution**: If segment store could expose a key count api and perform this key count more efficiently then we could improve the performance for this metric's computation. 
-
 
